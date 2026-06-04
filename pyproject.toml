@@ -1,0 +1,28 @@
+[project]
+name = "easycamcali"
+version = "0.1.0"
+description = "Local web tools for global and wrist camera calibration with ChArUco boards."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "opencv-contrib-python-headless>=4.8",
+    "pillow>=10.0",
+    "pyyaml>=6.0",
+    "scipy>=1.11",
+]
+
+[project.scripts]
+easycamcali = "global_camera_calibration.cli:main"
+global-camera-calibration = "global_camera_calibration.cli:main"
+wrist-camera-calibration = "wrist_camera_calibration.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["global_camera_calibration", "wrist_camera_calibration"]
+
+[tool.uv]
+package = true

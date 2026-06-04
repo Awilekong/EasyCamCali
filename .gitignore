@@ -1,0 +1,27 @@
+.DS_Store
+.env
+.env.*
+.venv/
+.venv310/
+.tools/
+papers/
+paper_records/
+paper_figures/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+*.zip
+build/
+dist/
+*.egg-info/
+
+# 本仓库只推 EasyCamCali，相机标定以外的本地项目和数据不进入 Git。
+paper_pipeline/
+force_tube_visualizer/
+scripts/
+tests/test_pipeline.py
+config.example.json
+paper_pipeline_config.json
