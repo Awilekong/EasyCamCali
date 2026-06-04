@@ -8,6 +8,8 @@ __all__ = [
     "CameraInterface",
     "CameraIntrinsics",
     "GlobalCameraCalibrator",
+    "RealSenseCamera",
+    "RobotController",
     "RobotInterface",
     "get_board_profile",
     "list_board_profiles",
@@ -19,6 +21,14 @@ def __getattr__(name: str):
         from .calibrator import GlobalCameraCalibrator
 
         return GlobalCameraCalibrator
+    if name == "RealSenseCamera":
+        from .realsense import RealSenseCamera
+
+        return RealSenseCamera
+    if name == "RobotController":
+        from .robot import RobotController
+
+        return RobotController
     if name in {"CameraInterface", "CameraIntrinsics", "RobotInterface"}:
         from .interfaces import CameraInterface, CameraIntrinsics, RobotInterface
 

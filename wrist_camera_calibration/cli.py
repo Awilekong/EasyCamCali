@@ -7,6 +7,9 @@ from typing import Any
 from global_camera_calibration.profiles import list_board_profiles
 
 
+DEFAULT_CAMERA_DRIVER = "realsense"
+
+
 class ChineseHelpFormatter(argparse.HelpFormatter):
     def add_usage(self, usage, actions, groups, prefix=None):
         if isinstance(usage, str) and usage.startswith("用法: "):
@@ -34,12 +37,28 @@ class ChineseArgumentParser(argparse.ArgumentParser):
 def _load_driver(spec: str | None, *args: Any) -> Any:
     if spec is None:
         return None
+    if spec.lower() in {"realsense", "rs"}:
+        spec = "global_camera_calibration.realsense:RealSenseCamera"
     if ":" not in spec:
-        raise ValueError(f"驱动写法必须是 module:Class，当前为 {spec!r}")
+        raise ValueError(f"驱动写法必须是 realsense 或 module:Class，当前为 {spec!r}")
     module_name, class_name = spec.split(":", 1)
     module = importlib.import_module(module_name)
     cls = getattr(module, class_name)
     return cls(*args)
+
+
+def _resolve_intrinsics(path: str | None, camera: Any, parser: argparse.ArgumentParser):
+    from .calibrator import load_intrinsics
+
+    if path:
+        return load_intrinsics(path)
+    try:
+        return camera.get_intrinsics()
+    except Exception as exc:
+        parser.error(
+            "没有提供腕部相机内参文件，且无法从腕部相机驱动读取内参。"
+            f"请提供 --intrinsics，或确认相机驱动实现 get_intrinsics()。原始错误：{exc}"
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,11 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     web = subparsers.add_parser("web", help="启动本地标定网页", description="启动本地腕部相机标定网页。")
     web.add_argument("--profile", choices=list_board_profiles(), required=True, help="标定板配置")
-    web.add_argument("--intrinsics", required=True, metavar="内参文件", help="腕部相机内参 YAML/JSON 文件")
-    web.add_argument("--out", required=True, metavar="输出目录", help="标定会话输出目录")
+    web.add_argument("--intrinsics", default=None, metavar="内参文件", help="腕部相机内参 YAML/JSON 文件；未提供时尝试从相机读取")
+    web.add_argument("--out", default="wrist_calib_session", metavar="输出目录", help="标定会话输出目录，默认 wrist_calib_session")
     web.add_argument("--camera-id", default=None, metavar="相机编号", help="传给腕部相机驱动的相机编号")
-    web.add_argument("--camera-driver", default=None, metavar="相机驱动", help="相机驱动类，格式为 module:Class")
-    web.add_argument("--robot-driver", default=None, metavar="机械臂驱动", help="机械臂驱动类，格式为 module:Class")
+    web.add_argument("--camera-driver", default=None, metavar="相机驱动", help="相机驱动，默认 realsense，也可写 module:Class")
+    web.add_argument("--robot-driver", default=None, metavar="机械臂驱动", help="高级选项：外部机械臂驱动类，格式为 module:Class；默认使用项目内 RobotController")
     web.add_argument("--color-order", choices=["rgb", "bgr"], default="rgb", help="相机图像颜色顺序")
     web.add_argument("--host", default="127.0.0.1", metavar="监听地址", help="网页服务监听地址")
     web.add_argument("--port", type=int, default=8090, metavar="端口", help="网页服务端口")
@@ -73,17 +92,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "web":
-        from global_camera_calibration.interfaces import UnimplementedCamera, UnimplementedRobot
+        from global_camera_calibration.interfaces import UnimplementedCamera
+        from global_camera_calibration.robot import RobotController
 
-        from .calibrator import load_intrinsics
         from .web import WristCalibrationWebRuntime, run_web_server
 
-        camera = _load_driver(args.camera_driver, args.camera_id) or UnimplementedCamera(args.camera_id)
-        robot = _load_driver(args.robot_driver) or UnimplementedRobot()
+        if not args.camera_id:
+            parser.error("需要通过 --camera-id 提供腕部 RealSense 序列号。")
+        camera = _load_driver(args.camera_driver or DEFAULT_CAMERA_DRIVER, args.camera_id) or UnimplementedCamera(args.camera_id)
+        robot = _load_driver(args.robot_driver) if args.robot_driver else RobotController()
         runtime = WristCalibrationWebRuntime(
             camera=camera,
             robot=robot,
-            intrinsics=load_intrinsics(args.intrinsics),
+            intrinsics=_resolve_intrinsics(args.intrinsics, camera, parser),
             profile=args.profile,
             out_dir=args.out,
             color_order=args.color_order,

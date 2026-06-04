@@ -36,6 +36,7 @@ python --version
 ## 相机内参文件
 
 所有机械臂位姿单位使用米。相机坐标系采用 OpenCV optical frame。
+如果相机 driver 能实现 `get_intrinsics()`，内参文件可以不传；默认 RealSense driver 会直接读取当前彩色流内参。
 
 ```json
 {
@@ -48,19 +49,27 @@ python --version
 
 ## 启动网页
 
+使用内置 RealSense driver：
+
+```bash
+uv run wrist-camera-calibration web \
+  --profile standard \
+  --camera-id 你的腕部相机序列号
+```
+
+使用自定义相机且不能自动读取内参时：
+
 ```bash
 python -m wrist_camera_calibration web \
   --profile standard \
   --intrinsics intrinsics.json \
   --camera-driver my_drivers:MyWristCamera \
-  --robot-driver my_drivers:MyRobot \
-  --camera-id wrist_0 \
-  --out wrist_calib_session
+  --camera-id wrist_0
 ```
 
 ## 标定流程
 
-1. 打开网页后下载标定板图片，按 100% 比例打印并固定到刚性板。
+1. 打开网页后下载标定板 PDF，按 100% 比例打印并固定到刚性板。
 2. 将标定板固定在桌面、墙面或稳定支架上，标定过程中不能移动。
 3. 移动机械臂末端，让腕部相机从不同位置和不同姿态观察标定板。
 4. 网页显示“通过”时保存标定样本，建议保存 30 个。

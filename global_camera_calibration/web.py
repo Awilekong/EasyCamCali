@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import re
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -26,6 +27,7 @@ from .session import CalibrationResult
 class _ModeContext:
     mode: str
     label: str
+    camera_id: str | None
     camera: CameraInterface | None
     intrinsics: CameraIntrinsics | None
     calibrator: Any
@@ -40,6 +42,7 @@ class _ModeContext:
     pending_result: Any | None = None
     pending_report: dict | None = None
     board_path: Path | None = None
+    board_pdf_path: Path | None = None
 
     @property
     def result_path(self) -> Path:
@@ -61,12 +64,14 @@ class _ModeContext:
 class CalibrationWebRuntime:
     def __init__(
         self,
-        camera: CameraInterface,
+        camera: CameraInterface | None,
         robot: RobotInterface,
-        intrinsics: CameraIntrinsics,
+        intrinsics: CameraIntrinsics | None,
         profile: str,
         out_dir: str | Path,
         color_order: str = "rgb",
+        global_camera_id: str | None = None,
+        wrist_camera_id: str | None = None,
         wrist_camera: CameraInterface | None = None,
         wrist_intrinsics: CameraIntrinsics | None = None,
         initial_mode: str = "global",
@@ -74,36 +79,45 @@ class CalibrationWebRuntime:
         self.root_out_dir = Path(out_dir)
         self.robot = robot
         self.lock = threading.Lock()
+        global_available = camera is not None and intrinsics is not None
+        wrist_available = wrist_camera is not None and wrist_intrinsics is not None
         self.modes = {
             "global": _ModeContext(
                 mode="global",
                 label="全局相机",
+                camera_id=global_camera_id,
                 camera=camera,
                 intrinsics=intrinsics,
                 calibrator=GlobalCameraCalibrator(),
                 result_type=CalibrationResult,
-                out_dir=self.root_out_dir / "global",
+                out_dir=self.root_out_dir / "global" / _safe_path_part(global_camera_id or "manual"),
                 color_order=color_order,
                 profile=profile,
+                available=global_available,
+                unavailable_reason="未传入全局相机序列号。" if not global_camera_id else "全局相机未完成初始化。",
             ),
             "wrist": _ModeContext(
                 mode="wrist",
                 label="腕部相机",
+                camera_id=wrist_camera_id,
                 camera=wrist_camera,
                 intrinsics=wrist_intrinsics,
                 calibrator=WristCameraCalibrator(),
                 result_type=WristCalibrationResult,
-                out_dir=self.root_out_dir / "wrist",
+                out_dir=self.root_out_dir / "wrist" / _safe_path_part(wrist_camera_id or "manual"),
                 color_order=color_order,
                 profile=profile,
-                available=wrist_camera is not None and wrist_intrinsics is not None,
-                unavailable_reason="未提供腕部相机驱动或内参。" if wrist_camera is None or wrist_intrinsics is None else None,
+                available=wrist_available,
+                unavailable_reason="未传入腕部相机序列号。" if not wrist_camera_id else "腕部相机未完成初始化。",
             ),
         }
         if initial_mode not in self.modes:
             raise ValueError("初始标定类型只能是 global 或 wrist。")
         if not self.modes[initial_mode].available:
-            initial_mode = "global"
+            available_modes = [mode for mode, context in self.modes.items() if context.available]
+            if not available_modes:
+                raise ValueError("没有可用相机，请至少传入一个 RealSense 序列号。")
+            initial_mode = available_modes[0]
         self.active_mode = initial_mode
         for context in self.modes.values():
             if context.available:
@@ -159,11 +173,14 @@ class CalibrationWebRuntime:
         calibration_count = len([s for s in context.session.samples if s.accepted and s.split == "calibration"])
         validation_count = len([s for s in context.session.samples if s.accepted and s.split == "validation"])
         saved_result = None
+        saved_result_stale = False
         if context.result_path.exists():
             loaded = context.result_type.load(context.result_path)
             saved_result = _result_summary(context.mode, loaded)
+            saved_result_stale = _result_stale(loaded.solver, calibration_count)
         pending_result = _result_summary(context.mode, context.pending_result) if context.pending_result is not None else None
         display_result = pending_result or saved_result
+        result_is_stale = bool(saved_result_stale and pending_result is None)
         return {
             "mode": context.mode,
             "modes": self._mode_summaries(),
@@ -182,6 +199,9 @@ class CalibrationWebRuntime:
             "has_result": context.result_path.exists(),
             "has_pending_result": pending_result is not None,
             "result_is_saved": display_result is not None and pending_result is None and saved_result is not None,
+            "result_is_stale": result_is_stale,
+            "has_extra_calibration_samples": _has_extra_calibration_samples(saved_result, calibration_count),
+            "verification_report_stale": _verification_report_stale(context, validation_count) or result_is_stale,
             "result": display_result,
             "saved_result_path": str(context.result_path),
             "ui": _mode_ui(context.mode),
@@ -241,11 +261,63 @@ class CalibrationWebRuntime:
                 split,
                 color_order=context.color_order,
             )
+        message = result.message
+        if result.saved and split == "calibration":
+            if context.pending_result is not None:
+                context.pending_result = None
+                context.pending_report = None
+                message += " 已新增标定样本，之前待保存外参已丢弃，请重新求解。"
+            elif context.result_path.exists():
+                message += " 已新增标定样本，当前已保存外参需要重新求解后再用于验证或到点。"
+        elif result.saved and split == "validation" and context.verify_report_path.exists():
+            message += " 已新增验证样本，请重新点击“验证结果”更新分析。"
         return {
             "saved": result.saved,
-            "message": result.message,
+            "message": message,
             "detection": result.detection,
             "sample": result.sample.to_dict() if result.sample is not None else None,
+            "state": self.state(),
+        }
+
+    def delete_samples(self, payload: dict) -> dict:
+        context = self._active_context()
+        split = payload.get("split", "calibration")
+        scope = payload.get("scope", "last")
+        if split not in {"calibration", "validation"}:
+            raise ValueError("样本类型无效，只能是 calibration 或 validation。")
+        if scope not in {"last", "all"}:
+            raise ValueError("删除范围无效，只能是 last 或 all。")
+        if split == "calibration" and context.pending_result is not None:
+            raise ValueError("当前有待保存外参。请先在步骤3删除/丢弃外参，再删除标定样本。")
+        matching = [sample for sample in context.session.samples if sample.split == split]
+        if not matching:
+            return {"message": f"当前没有{_split_label(split)}样本可删除。", "deleted": [], "state": self.state()}
+        targets = [max(matching, key=lambda sample: sample.index)] if scope == "last" else matching
+        if split == "calibration" and context.result_path.exists():
+            protected_indices = _solved_sample_indices(context)
+            if scope == "all":
+                raise ValueError("已有外参结果时不能清空全部标定样本。可以删除续采新增样本；如要彻底重采，请先在步骤3删除外参。")
+            if targets[0].index in protected_indices:
+                raise ValueError("上一条标定样本已参与当前外参结果。请先在步骤3删除外参，或继续采集后只删除续采新增样本。")
+        target_ids = {sample.index for sample in targets}
+        deleted_files: list[str] = []
+        for sample in targets:
+            for rel_path in [sample.image_path, sample.debug_image_path]:
+                if rel_path:
+                    path = context.out_dir / rel_path
+                    if path.exists():
+                        path.unlink()
+                        deleted_files.append(rel_path)
+        context.session.samples = [sample for sample in context.session.samples if sample.index not in target_ids]
+        context.session.save(context.out_dir / "session.yaml")
+        context.latest_detection = None
+        action = "清空" if scope == "all" else "删除"
+        message = f"已{action}{len(targets)} 个{_split_label(split)}样本。"
+        if split == "validation" and context.verify_report_path.exists():
+            message += " 验证样本已变化，请重新点击“验证结果”更新分析。"
+        return {
+            "message": message,
+            "deleted": deleted_files,
             "state": self.state(),
         }
 
@@ -253,6 +325,7 @@ class CalibrationWebRuntime:
         context = self._active_context()
         context.session.save(context.out_dir / "session.yaml")
         result, report = context.calibrator.solve_unsaved(context.out_dir)
+        report["assessment"] = _quality_assessment(report.get("solver", {}), kind="solve")
         context.pending_result = result
         context.pending_report = report
         return {
@@ -293,8 +366,15 @@ class CalibrationWebRuntime:
         context = self._active_context()
         if context.pending_result is not None:
             raise ValueError("当前有待保存外参，请先保存或删除后再验证。")
+        calibration_count = len([s for s in context.session.samples if s.accepted and s.split == "calibration"])
+        if context.result_path.exists():
+            result = context.result_type.load(context.result_path)
+            if _result_stale(result.solver, calibration_count):
+                raise ValueError("标定样本已续采，当前外参已过期。请先重新求解并保存外参，再验证。")
         context.session.save(context.out_dir / "session.yaml")
         report = context.calibrator.verify(context.out_dir, context.result_path, context.verify_report_path)
+        report["assessment"] = _quality_assessment(report, kind="verify")
+        context.verify_report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         return {"message": "验证完成。", "report": report, "state": self.state()}
 
     def click_to_point(self, payload: dict) -> dict:
@@ -303,6 +383,10 @@ class CalibrationWebRuntime:
             raise ValueError("当前有待保存外参，请先保存或删除后再进行点击到点验证。")
         if not context.result_path.exists():
             raise ValueError("请先完成外参求解，再进行点击到点验证。")
+        calibration_count = len([s for s in context.session.samples if s.accepted and s.split == "calibration"])
+        loaded_result = context.result_type.load(context.result_path)
+        if _result_stale(loaded_result.solver, calibration_count):
+            raise ValueError("标定样本已续采，当前外参已过期。请先重新求解并保存外参，再进行点击到点验证。")
         u = int(payload["u"])
         v = int(payload["v"])
         window = int(payload.get("window", 7))
@@ -315,7 +399,7 @@ class CalibrationWebRuntime:
         x_m = (u - camera_matrix[0, 2]) * z_m / camera_matrix[0, 0]
         y_m = (v - camera_matrix[1, 2]) * z_m / camera_matrix[1, 1]
         p_camera = np.asarray([x_m, y_m, z_m, 1.0], dtype=float)
-        result = context.result_type.load(context.result_path)
+        result = loaded_result
         if context.mode == "wrist":
             base_T_gripper = as_transform(self.robot.get_base_T_gripper(), "base_T_gripper")
             gripper_T_camera = as_transform(result.gripper_T_camera, "gripper_T_camera")
@@ -344,6 +428,12 @@ class CalibrationWebRuntime:
         }
 
     def move_hover(self, payload: dict) -> dict:
+        context = self._active_context()
+        if context.result_path.exists():
+            calibration_count = len([s for s in context.session.samples if s.accepted and s.split == "calibration"])
+            result = context.result_type.load(context.result_path)
+            if _result_stale(result.solver, calibration_count):
+                raise ValueError("标定样本已续采，当前外参已过期。请先重新求解并保存外参，再移动到点。")
         hover_xyz = payload.get("hover_xyz_m")
         if hover_xyz is None:
             raise ValueError("缺少 hover_xyz_m。")
@@ -363,6 +453,7 @@ class CalibrationWebRuntime:
             {
                 "name": context.mode,
                 "label": context.label,
+                "camera_id": context.camera_id,
                 "available": bool(context.available),
                 "unavailable_reason": context.unavailable_reason,
                 "out_dir": str(context.out_dir),
@@ -382,6 +473,8 @@ class CalibrationWebRuntime:
         context.profile = context.session.profile
         context.board_path = context.out_dir / "board" / f"charuco_{context.profile}.png"
         context.calibrator.generate_board(context.profile, context.board_path)
+        context.board_pdf_path = context.out_dir / "board" / f"charuco_{context.profile}.pdf"
+        _save_board_pdf(context.board_path, context.board_pdf_path)
 
 
 def run_web_server(
@@ -429,6 +522,10 @@ class CalibrationRequestHandler(BaseHTTPRequestHandler):
                 self._send_bytes(self.app_runtime.preview_jpeg(), "image/jpeg")
             elif path == "/api/board.png":
                 self._send_file(self.app_runtime._active_context().board_path, "image/png")
+            elif path == "/api/board.pdf":
+                context = self.app_runtime._active_context()
+                filename = f"charuco_{context.mode}_{_safe_path_part(context.camera_id or 'manual')}_{context.profile}.pdf"
+                self._send_file(context.board_pdf_path, "application/pdf", download_name=filename)
             elif path == "/api/report":
                 self._send_json(_read_optional_json(self.app_runtime._active_context().report_path))
             elif path == "/api/verification-report":
@@ -445,6 +542,8 @@ class CalibrationRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/capture":
                 split = payload.get("split", "calibration")
                 self._send_json(self.app_runtime.capture(split))
+            elif path == "/api/delete-samples":
+                self._send_json(self.app_runtime.delete_samples(payload))
             elif path == "/api/mode":
                 self._send_json(self.app_runtime.switch_mode(payload.get("mode", "")))
             elif path == "/api/profile":
@@ -484,21 +583,27 @@ class CalibrationRequestHandler(BaseHTTPRequestHandler):
     def _send_text(self, text: str, content_type: str, status: HTTPStatus = HTTPStatus.OK) -> None:
         self._send_bytes(text.encode("utf-8"), content_type, status)
 
-    def _send_file(self, path: Path, content_type: str) -> None:
+    def _send_file(self, path: Path, content_type: str, download_name: str | None = None) -> None:
         if not path.exists():
             self._send_json({"error": "文件不存在。"}, HTTPStatus.NOT_FOUND)
             return
-        self._send_bytes(path.read_bytes(), content_type)
+        headers = {}
+        if download_name:
+            headers["Content-Disposition"] = f'attachment; filename="{download_name}"'
+        self._send_bytes(path.read_bytes(), content_type, headers=headers)
 
     def _send_bytes(
         self,
         body: bytes,
         content_type: str,
         status: HTTPStatus = HTTPStatus.OK,
+        headers: dict[str, str] | None = None,
     ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -510,7 +615,69 @@ def _read_optional_json(path: Path) -> dict:
     return read_data(path)
 
 
+def _result_stale(solver: dict, calibration_count: int) -> bool:
+    solved_count = solver.get("sample_count")
+    if solved_count is None:
+        return False
+    return int(solved_count) != int(calibration_count)
+
+
+def _has_extra_calibration_samples(saved_result: dict | None, calibration_count: int) -> bool:
+    if not saved_result:
+        return False
+    solved_count = saved_result.get("sample_count")
+    if solved_count is None:
+        return False
+    return int(calibration_count) > int(solved_count)
+
+
+def _verification_report_stale(context: _ModeContext, validation_count: int) -> bool:
+    if not context.verify_report_path.exists():
+        return False
+    try:
+        report = read_data(context.verify_report_path)
+    except Exception:
+        return True
+    if report.get("split") != "validation":
+        return False
+    return int(report.get("sample_count", -1)) != int(validation_count)
+
+
+def _solved_sample_indices(context: _ModeContext) -> set[int]:
+    report: dict | None = context.pending_report
+    if report is None and context.report_path.exists():
+        try:
+            report = read_data(context.report_path)
+        except Exception:
+            report = None
+    return {
+        int(row["sample_index"])
+        for row in (report or {}).get("samples", [])
+        if "sample_index" in row
+    }
+
+
+def _split_label(split: str) -> str:
+    return "验证" if split == "validation" else "标定"
+
+
+def _safe_path_part(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value).strip())
+    return cleaned.strip("._") or "camera"
+
+
+def _save_board_pdf(image_path: Path, pdf_path: Path) -> None:
+    from PIL import Image
+
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(image_path) as image:
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        image.save(pdf_path, "PDF", resolution=300.0)
+
+
 def _result_summary(mode: str, result: Any) -> dict:
+    assessment = _quality_assessment(result.solver, kind="solve")
     if mode == "wrist":
         return {
             "matrix": result.gripper_T_camera,
@@ -520,6 +687,11 @@ def _result_summary(mode: str, result: Any) -> dict:
             "median_translation_error_mm": result.solver.get("median_translation_error_mm"),
             "max_translation_error_mm": result.solver.get("max_translation_error_mm"),
             "median_rotation_error_deg": result.solver.get("median_rotation_error_deg"),
+            "max_rotation_error_deg": result.solver.get("max_rotation_error_deg"),
+            "sample_count": result.solver.get("sample_count"),
+            "inlier_count": result.solver.get("inlier_count"),
+            "outlier_count": result.solver.get("outlier_count"),
+            "assessment": assessment,
         }
     return {
         "matrix": result.base_T_camera,
@@ -528,7 +700,110 @@ def _result_summary(mode: str, result: Any) -> dict:
         "median_translation_error_mm": result.solver.get("median_translation_error_mm"),
         "max_translation_error_mm": result.solver.get("max_translation_error_mm"),
         "median_rotation_error_deg": result.solver.get("median_rotation_error_deg"),
+        "max_rotation_error_deg": result.solver.get("max_rotation_error_deg"),
+        "sample_count": result.solver.get("sample_count"),
+        "inlier_count": result.solver.get("inlier_count"),
+        "outlier_count": result.solver.get("outlier_count"),
+        "assessment": assessment,
     }
+
+
+def _quality_assessment(metrics: dict, kind: str) -> dict:
+    median_t = metrics.get("median_translation_error_mm")
+    max_t = metrics.get("max_translation_error_mm")
+    median_r = metrics.get("median_rotation_error_deg")
+    max_r = metrics.get("max_rotation_error_deg")
+    outliers = int(metrics.get("outlier_count") or 0)
+    sample_count = int(metrics.get("sample_count") or 0)
+    if kind == "verify":
+        good = (5.0, 10.0, 1.5, 3.0)
+        warn = (8.0, 15.0, 2.5, 5.0)
+        title = "验证可靠" 
+        warn_title = "验证需复查"
+        bad_title = "验证不可靠"
+    else:
+        good = (2.0, 6.0, 0.8, 2.0)
+        warn = (5.0, 10.0, 1.5, 3.0)
+        title = "求解可靠"
+        warn_title = "求解需复查"
+        bad_title = "求解不可靠"
+    values = [median_t, max_t, median_r, max_r]
+    if any(value is None for value in values):
+        return {
+            "level": "bad",
+            "title": "数据不足",
+            "message": "缺少误差统计，不能判断可靠性。",
+            "metrics": _analysis_metrics(metrics),
+        }
+    good_ok = median_t <= good[0] and max_t <= good[1] and median_r <= good[2] and max_r <= good[3]
+    warn_ok = median_t <= warn[0] and max_t <= warn[1] and median_r <= warn[2] and max_r <= warn[3]
+    if good_ok:
+        level = "ok"
+        final_title = title
+        message = "误差处于推荐范围内，可以进入后续验证或任务链路检查。"
+    elif warn_ok:
+        level = "warn"
+        final_title = warn_title
+        message = "误差接近上限，建议检查样本姿态覆盖和离群样本后再使用。"
+    else:
+        level = "bad"
+        final_title = bad_title
+        message = "误差超过建议范围，建议删除结果并重新采集更多分散姿态。"
+    if outliers > 0 and level == "ok":
+        level = "warn"
+        final_title = warn_title
+        message = f"整体误差可用，但剔除了 {outliers} 个离群样本，建议人工检查报告。"
+    return {
+        "level": level,
+        "title": final_title,
+        "message": message,
+        "sample_count": sample_count,
+        "outlier_count": outliers,
+        "thresholds": {
+            "good": {
+                "median_translation_mm": good[0],
+                "max_translation_mm": good[1],
+                "median_rotation_deg": good[2],
+                "max_rotation_deg": good[3],
+            },
+            "warning": {
+                "median_translation_mm": warn[0],
+                "max_translation_mm": warn[1],
+                "median_rotation_deg": warn[2],
+                "max_rotation_deg": warn[3],
+            },
+        },
+        "metrics": _analysis_metrics(metrics),
+    }
+
+
+def _analysis_metrics(metrics: dict) -> list[dict]:
+    return [
+        {
+            "name": "中位平移",
+            "value": metrics.get("median_translation_error_mm"),
+            "unit": "mm",
+            "scale": 10.0,
+        },
+        {
+            "name": "最大平移",
+            "value": metrics.get("max_translation_error_mm"),
+            "unit": "mm",
+            "scale": 20.0,
+        },
+        {
+            "name": "中位旋转",
+            "value": metrics.get("median_rotation_error_deg"),
+            "unit": "deg",
+            "scale": 3.0,
+        },
+        {
+            "name": "最大旋转",
+            "value": metrics.get("max_rotation_error_deg"),
+            "unit": "deg",
+            "scale": 6.0,
+        },
+    ]
 
 
 def _profile_summary(name: str) -> dict:
@@ -582,7 +857,7 @@ def _mode_ui(mode: str) -> dict:
             ],
             "sample_mix": "正对、左右倾斜、上下倾斜都要有；同时混合不同距离和画面位置。",
             "solve_title": "求解腕部外参",
-            "solve_text": "标定样本至少 20 个后可以求解。求解只生成一版待保存结果；确认后点击“保存外参”才会写入 wrist/result.yaml。",
+            "solve_text": "标定样本至少 20 个后可以求解。求解只生成一版待保存结果；确认后点击“保存外参”才会写入当前腕部相机序列号目录。",
             "solve_button": "求解腕部外参",
             "result_name": "gripper_T_camera",
             "matrix_help": [
@@ -602,7 +877,7 @@ def _mode_ui(mode: str) -> dict:
         "prepare_text": "下载当前 profile 对应的 ChArUco 标定板，按 100% 比例打印，并固定到平整刚性板上。",
         "checklist": [
             "标定板刚性安装在末端法兰或夹具上",
-            "相机内参文件已经加载",
+            "RealSense 内参已从当前彩色流读取，或已用内参文件覆盖",
             "机器人位姿接口返回 base_T_gripper，单位为米",
             "移动过程不会碰撞相机、桌面或标定板",
         ],
@@ -617,7 +892,7 @@ def _mode_ui(mode: str) -> dict:
         ],
         "sample_mix": "约 1/3 正对相机，1/3 左右倾斜，1/3 上下倾斜；同时混合不同距离和画面位置。",
         "solve_title": "求解外参",
-        "solve_text": "标定样本至少 20 个后可以求解。求解只生成一版待保存结果；确认后点击“保存外参”才会写入 global/result.yaml。",
+        "solve_text": "标定样本至少 20 个后可以求解。求解只生成一版待保存结果；确认后点击“保存外参”才会写入当前全局相机序列号目录。",
         "solve_button": "求解外参",
         "result_name": "base_T_camera",
         "matrix_help": [
@@ -698,7 +973,7 @@ INDEX_HTML = """<!doctype html>
         <div class="work-card">
           <h2 id="prepareTitle">准备标定板和硬件</h2>
           <p id="prepareText">下载当前 profile 对应的 ChArUco 标定板，按 100% 比例打印，并固定到平整刚性板上。</p>
-          <a class="primary-link" href="/api/board.png" target="_blank">下载标定板图片</a>
+          <a class="primary-link" href="/api/board.pdf" download>下载标定板 PDF</a>
         </div>
         <div class="work-card">
           <h2>现场检查</h2>
@@ -743,7 +1018,11 @@ INDEX_HTML = """<!doctype html>
             <div><strong>20</strong><span>最低数量</span></div>
             <div><strong>30</strong><span>推荐数量</span></div>
           </div>
-          <button id="saveCalibration">保存标定样本</button>
+          <div class="button-stack">
+            <button id="saveCalibration">保存标定样本</button>
+            <button id="deleteLastCalibration" class="secondary danger">删除上一条标定样本</button>
+            <button id="clearCalibration" class="secondary danger">清空标定样本</button>
+          </div>
         </div>
       </div>
     </section>
@@ -759,6 +1038,11 @@ INDEX_HTML = """<!doctype html>
             <button id="deleteResult" class="secondary danger">删除/丢弃外参</button>
           </div>
           <div class="small" id="resultStatus">暂无已保存外参。</div>
+          <div class="analysis-card" id="solveAnalysis">
+            <div class="analysis-title">暂无求解分析</div>
+            <div class="analysis-message">求解后这里会显示可靠性结论和误差指标。</div>
+            <div class="analysis-bars"></div>
+          </div>
         </div>
         <div class="work-card">
           <h2 id="resultName">base_T_camera</h2>
@@ -791,8 +1075,17 @@ INDEX_HTML = """<!doctype html>
             <div><strong id="validationCount">0</strong><span>验证样本</span></div>
             <div><strong>5</strong><span>建议数量</span></div>
           </div>
-          <button id="saveValidation">保存验证样本</button>
-          <button id="verify" class="secondary">验证结果</button>
+          <div class="button-stack">
+            <button id="saveValidation">保存验证样本</button>
+            <button id="deleteLastValidation" class="secondary danger">删除上一条验证样本</button>
+            <button id="clearValidation" class="secondary danger">清空验证样本</button>
+            <button id="verify" class="secondary">验证结果</button>
+          </div>
+          <div class="analysis-card" id="validationAnalysis">
+            <div class="analysis-title">暂无验证分析</div>
+            <div class="analysis-message">验证后这里会显示是否可靠。</div>
+            <div class="analysis-bars"></div>
+          </div>
           <pre id="validationResult">暂无验证结果</pre>
         </div>
       </div>
@@ -1341,6 +1634,78 @@ button:disabled {
   color: var(--text);
 }
 
+.analysis-card {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfcfe;
+}
+
+.analysis-card.ok {
+  border-color: #bfe8d1;
+  background: #f5fbf8;
+}
+
+.analysis-card.warn {
+  border-color: #f0d49a;
+  background: #fffaf0;
+}
+
+.analysis-card.bad {
+  border-color: #f0c4c4;
+  background: #fff5f5;
+}
+
+.analysis-title {
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.analysis-card.ok .analysis-title { color: var(--ok); }
+.analysis-card.warn .analysis-title { color: var(--warn); }
+.analysis-card.bad .analysis-title { color: var(--bad); }
+
+.analysis-message {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.analysis-bars {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.analysis-row {
+  display: grid;
+  grid-template-columns: 84px 1fr 82px;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.analysis-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #e5eaf1;
+  overflow: hidden;
+}
+
+.analysis-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--primary);
+}
+
+.analysis-card.ok .analysis-fill { background: var(--ok); }
+.analysis-card.warn .analysis-fill { background: var(--warn); }
+.analysis-card.bad .analysis-fill { background: var(--bad); }
+
 .click-box {
   margin-top: 14px;
   border-top: 1px solid var(--line);
@@ -1423,7 +1788,11 @@ const els = {
   calibrationCount: document.getElementById("calibrationCount"),
   validationCount: document.getElementById("validationCount"),
   saveCalibration: document.getElementById("saveCalibration"),
+  deleteLastCalibration: document.getElementById("deleteLastCalibration"),
+  clearCalibration: document.getElementById("clearCalibration"),
   saveValidation: document.getElementById("saveValidation"),
+  deleteLastValidation: document.getElementById("deleteLastValidation"),
+  clearValidation: document.getElementById("clearValidation"),
   solve: document.getElementById("solve"),
   saveResult: document.getElementById("saveResult"),
   deleteResult: document.getElementById("deleteResult"),
@@ -1431,6 +1800,8 @@ const els = {
   matrix: document.getElementById("matrix"),
   errorLine: document.getElementById("errorLine"),
   resultStatus: document.getElementById("resultStatus"),
+  solveAnalysis: document.getElementById("solveAnalysis"),
+  validationAnalysis: document.getElementById("validationAnalysis"),
   validationResult: document.getElementById("validationResult"),
   clickPreview: document.getElementById("clickPreview"),
   clickMarker: document.getElementById("clickMarker"),
@@ -1452,7 +1823,19 @@ function setMessage(text) {
 }
 
 function actionButtons() {
-  return [els.saveCalibration, els.saveValidation, els.solve, els.saveResult, els.deleteResult, els.verify, els.moveHover];
+  return [
+    els.saveCalibration,
+    els.deleteLastCalibration,
+    els.clearCalibration,
+    els.saveValidation,
+    els.deleteLastValidation,
+    els.clearValidation,
+    els.solve,
+    els.saveResult,
+    els.deleteResult,
+    els.verify,
+    els.moveHover,
+  ];
 }
 
 function setBusy(busy) {
@@ -1528,8 +1911,9 @@ function renderModes(state) {
   state.modes.forEach((mode) => {
     const option = document.createElement("option");
     option.value = mode.name;
-    option.textContent = mode.available ? mode.label : `${mode.label}（未配置）`;
+    option.textContent = mode.available ? `${mode.label} · ${mode.camera_id || "manual"}` : `${mode.label}（${mode.unavailable_reason || "不可用"}）`;
     option.disabled = !mode.available;
+    option.title = mode.available ? `序列号：${mode.camera_id || "manual"}` : (mode.unavailable_reason || "不可用");
     els.modeSelect.appendChild(option);
   });
   els.modeSelect.value = state.mode;
@@ -1541,6 +1925,44 @@ function renderList(container, items, tagName = "div") {
     const element = document.createElement(tagName);
     element.textContent = text;
     container.appendChild(element);
+  });
+}
+
+function renderAssessment(container, assessment, emptyTitle, emptyMessage) {
+  const title = container.querySelector(".analysis-title");
+  const message = container.querySelector(".analysis-message");
+  const bars = container.querySelector(".analysis-bars");
+  container.className = "analysis-card";
+  bars.innerHTML = "";
+  if (!assessment) {
+    title.textContent = emptyTitle;
+    message.textContent = emptyMessage;
+    return;
+  }
+  container.classList.add(assessment.level || "warn");
+  title.textContent = assessment.title || emptyTitle;
+  message.textContent = assessment.message || "";
+  (assessment.metrics || []).forEach((metric) => {
+    const row = document.createElement("div");
+    row.className = "analysis-row";
+    const label = document.createElement("span");
+    label.textContent = metric.name;
+    const track = document.createElement("div");
+    track.className = "analysis-track";
+    const fill = document.createElement("div");
+    fill.className = "analysis-fill";
+    const value = metric.value === null || metric.value === undefined ? 0 : Number(metric.value);
+    const scale = Number(metric.scale || 1);
+    fill.style.width = `${Math.max(3, Math.min(100, (value / scale) * 100))}%`;
+    track.appendChild(fill);
+    const valueText = document.createElement("span");
+    valueText.textContent = metric.value === null || metric.value === undefined
+      ? "无"
+      : `${fmt(metric.value)} ${metric.unit}`;
+    row.appendChild(label);
+    row.appendChild(track);
+    row.appendChild(valueText);
+    bars.appendChild(row);
   });
 }
 
@@ -1574,7 +1996,7 @@ function renderState(state) {
   latestState = state;
   const detection = state.latest_detection;
   const qualityOk = Boolean(detection && detection.accepted);
-  const activeSavedResult = Boolean(state.has_result && !state.has_pending_result);
+  const activeSavedResult = Boolean(state.has_result && !state.has_pending_result && !state.result_is_stale);
   els.sessionLine.textContent = `输出目录 ${state.out_dir}`;
   renderModes(state);
   renderModeText(state);
@@ -1585,10 +2007,14 @@ function renderState(state) {
   applyDetection(els.validationQuality, els.validationDetectInfo, detection);
 
   els.saveCalibration.disabled = !qualityOk;
+  els.deleteLastCalibration.disabled = state.calibration_count === 0 || state.has_pending_result || (state.has_result && !state.has_extra_calibration_samples);
+  els.clearCalibration.disabled = state.calibration_count === 0 || state.has_pending_result || state.has_result;
   els.solve.disabled = state.calibration_count < state.min_calibration_count;
   els.saveResult.disabled = !state.has_pending_result;
   els.deleteResult.disabled = !state.has_pending_result && !state.has_result;
   els.saveValidation.disabled = !qualityOk || !activeSavedResult;
+  els.deleteLastValidation.disabled = state.validation_count === 0;
+  els.clearValidation.disabled = state.validation_count === 0;
   els.verify.disabled = !activeSavedResult || state.validation_count === 0;
   els.moveHover.disabled = !lastClick || !activeSavedResult;
 
@@ -1602,13 +2028,33 @@ function renderState(state) {
       `中位旋转 ${fmt(state.result.median_rotation_error_deg)} deg`;
     if (state.has_pending_result) {
       els.resultStatus.textContent = "已求解，尚未保存。保存后才能进入验证和到点步骤。";
+    } else if (state.result_is_stale) {
+      els.resultStatus.textContent = "已保存外参，但步骤2已续采新标定样本。请重新求解并保存后再验证或到点。";
     } else if (state.has_result) {
       els.resultStatus.textContent = `已保存：${state.saved_result_path}`;
     }
+    renderAssessment(els.solveAnalysis, state.result.assessment, "暂无求解分析", "求解后这里会显示可靠性结论和误差指标。");
   } else {
     els.matrix.textContent = "暂无结果";
     els.errorLine.textContent = "";
     els.resultStatus.textContent = "暂无已保存外参。";
+    renderAssessment(els.solveAnalysis, null, "暂无求解分析", "求解后这里会显示可靠性结论和误差指标。");
+  }
+
+  if (state.verification_report_stale) {
+    renderAssessment(
+      els.validationAnalysis,
+      {
+        level: "warn",
+        title: "验证报告需更新",
+        message: state.result_is_stale
+          ? "步骤2已续采新标定样本，外参需重新求解；之后再重新验证。"
+          : "步骤4验证样本已变化，请重新点击“验证结果”。",
+        metrics: [],
+      },
+      "暂无验证分析",
+      "验证后这里会显示是否可靠。"
+    );
   }
 }
 
@@ -1648,6 +2094,23 @@ async function capture(split) {
   }
 }
 
+async function deleteSamples(split, scope) {
+  setBusy(true);
+  try {
+    const data = await api("/api/delete-samples", {
+      method: "POST",
+      body: JSON.stringify({split, scope}),
+    });
+    setMessage(data.message);
+    renderState(data.state);
+    refreshActivePreview();
+  } catch (error) {
+    setMessage(error.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function switchProfile(profile) {
   if (latestState && profile === latestState.profile) return;
   setBusy(true);
@@ -1660,6 +2123,7 @@ async function switchProfile(profile) {
     els.clickMarker.style.display = "none";
     els.clickResult.textContent = "暂无点击点";
     els.validationResult.textContent = "暂无验证结果";
+    renderAssessment(els.validationAnalysis, null, "暂无验证分析", "验证后这里会显示是否可靠。");
     setMessage(data.message);
     renderState(data.state);
     refreshActivePreview();
@@ -1682,6 +2146,7 @@ async function switchMode(mode) {
     els.clickMarker.style.display = "none";
     els.clickResult.textContent = "暂无点击点";
     els.validationResult.textContent = "暂无验证结果";
+    renderAssessment(els.validationAnalysis, null, "暂无验证分析", "验证后这里会显示是否可靠。");
     setMessage(data.message);
     renderState(data.state);
     refreshActivePreview();
@@ -1726,6 +2191,7 @@ async function deleteResult() {
     lastClick = null;
     els.clickResult.textContent = "暂无点击点";
     els.validationResult.textContent = "暂无验证结果";
+    renderAssessment(els.validationAnalysis, null, "暂无验证分析", "验证后这里会显示是否可靠。");
     setMessage(data.message);
     renderState(data.state);
   } catch (error) {
@@ -1740,7 +2206,9 @@ async function verify() {
   try {
     const data = await api("/api/verify", {method: "POST", body: "{}"});
     const report = data.report;
+    renderAssessment(els.validationAnalysis, report.assessment, "暂无验证分析", "验证后这里会显示是否可靠。");
     els.validationResult.textContent =
+      `结论: ${report.assessment ? report.assessment.title : "无"}\\n` +
       `验证样本: ${report.sample_count}\\n` +
       `中位平移: ${fmt(report.median_translation_error_mm)} mm\\n` +
       `最大平移: ${fmt(report.max_translation_error_mm)} mm\\n` +
@@ -1829,7 +2297,11 @@ els.tabs.forEach((tab) => tab.addEventListener("click", () => setActiveStep(tab.
 els.modeSelect.addEventListener("change", () => switchMode(els.modeSelect.value));
 els.profileSelect.addEventListener("change", () => switchProfile(els.profileSelect.value));
 els.saveCalibration.addEventListener("click", () => capture("calibration"));
+els.deleteLastCalibration.addEventListener("click", () => deleteSamples("calibration", "last"));
+els.clearCalibration.addEventListener("click", () => deleteSamples("calibration", "all"));
 els.saveValidation.addEventListener("click", () => capture("validation"));
+els.deleteLastValidation.addEventListener("click", () => deleteSamples("validation", "last"));
+els.clearValidation.addEventListener("click", () => deleteSamples("validation", "all"));
 els.solve.addEventListener("click", solve);
 els.saveResult.addEventListener("click", saveResult);
 els.deleteResult.addEventListener("click", deleteResult);

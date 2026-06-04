@@ -15,6 +15,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "opencv-contrib-python-headless" },
     { name = "pillow" },
+    { name = "pyrealsense2", marker = "sys_platform == 'linux'" },
     { name = "pyyaml" },
     { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -25,6 +26,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-contrib-python-headless", specifier = ">=4.8" },
     { name = "pillow", specifier = ">=10.0" },
+    { name = "pyrealsense2", marker = "sys_platform == 'linux'", specifier = ">=2.54" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "scipy", specifier = ">=1.11" },
 ]
@@ -291,6 +293,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c3/28/ec0fc38107fc32536908034e990c47914c57cd7c5a3ece4d8d8f7ffd7e27/pillow-12.2.0-pp311-pypy311_pp73-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:4a6c9fa44005fa37a91ebfc95d081e8079757d2e904b27103f4f5fa6f0bf78c0", size = 5355404, upload-time = "2026-04-01T14:46:06.33Z" },
     { url = "https://files.pythonhosted.org/packages/5e/8b/51b0eddcfa2180d60e41f06bd6d0a62202b20b59c68f5a132e615b75aecf/pillow-12.2.0-pp311-pypy311_pp73-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:25373b66e0dd5905ed63fa3cae13c82fbddf3079f2c8bf15c6fb6a35586324c1", size = 6002215, upload-time = "2026-04-01T14:46:08.83Z" },
     { url = "https://files.pythonhosted.org/packages/bc/60/5382c03e1970de634027cee8e1b7d39776b778b81812aaf45b694dfe9e28/pillow-12.2.0-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:bfa9c230d2fe991bed5318a5f119bd6780cda2915cca595393649fc118ab895e", size = 7080946, upload-time = "2026-04-01T14:46:11.734Z" },
+]
+
+[[package]]
+name = "pyrealsense2"
+version = "2.58.1.10581"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/77/0b/e17fe95422c1cf07c1e076f6bc562365b6af2344728d0add76fdece7bdca/pyrealsense2-2.58.1.10581-cp310-cp310-manylinux1_x86_64.whl", hash = "sha256:11786a9b6cebbba3567839a77bceb0a18241ae5c205b2b0693f39acf8f6e55d7", size = 12393245, upload-time = "2026-05-24T13:37:19.597Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/da/b20097b2d06620fa73bed7eddf7d3ea2d6ce65d3d072cb20bac2e2f19021/pyrealsense2-2.58.1.10581-cp310-cp310-manylinux2014_aarch64.whl", hash = "sha256:f8dcad566b8776307b281a0f0d6caa852a5f5c2174bfe271473c8ce5fe093443", size = 5685895, upload-time = "2026-05-24T13:37:22.765Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/2f/9070190cb513376567890a9fb6680dad865d2f28834385991f85b3fed691/pyrealsense2-2.58.1.10581-cp311-cp311-manylinux1_x86_64.whl", hash = "sha256:6ae3ca6e400a1cf1081d0ef12984452c6d00fa47de6789b532cb599fc5dc7365", size = 12395079, upload-time = "2026-05-24T13:37:28.766Z" },
+    { url = "https://files.pythonhosted.org/packages/95/71/b5fd774dcb951588045108698c78d52da36c0405fbb62e543ef2a30483dc/pyrealsense2-2.58.1.10581-cp312-cp312-manylinux1_x86_64.whl", hash = "sha256:49ac137dd204fc32e5715fb12940192264d5cbf9d8db072201edbadbe15b4445", size = 12392030, upload-time = "2026-05-24T13:37:35.111Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/a1/a9060a8c4c7eedc0cea171546bd650848956cd00d18068f4366d454c7b77/pyrealsense2-2.58.1.10581-cp312-cp312-manylinux2014_aarch64.whl", hash = "sha256:1226bb06e6965cb9edb2c3d477be2ddadfcb6f60be2f2ec8649c23b19800752b", size = 5829588, upload-time = "2026-05-24T13:37:38.173Z" },
+    { url = "https://files.pythonhosted.org/packages/20/e8/dd0a3ea566e584da1798daba9cd4f70ab73f8723fd4ce18f74a6f71c1360/pyrealsense2-2.58.1.10581-cp313-cp313-manylinux1_x86_64.whl", hash = "sha256:9b2450b18495e571ef7b368393c324eb475b071a60e22bba32ea35c34cb1cce0", size = 12391985, upload-time = "2026-05-24T13:37:42.832Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/76/22d59fecea7390c6422648e6e65dd2981637a46418123dadfb1a2057b86b/pyrealsense2-2.58.1.10581-cp314-cp314-manylinux1_x86_64.whl", hash = "sha256:ea2453dba5ea03d65deb46bacbbb98aa8d10908d9b831a8b21f84ee0978b1c98", size = 12849819, upload-time = "2026-05-24T13:37:47.555Z" },
 ]
 
 [[package]]

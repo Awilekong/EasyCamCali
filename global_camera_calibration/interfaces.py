@@ -10,11 +10,16 @@ class CameraIntrinsics:
     dist_coeffs: list[float]
     image_size: tuple[int, int] | None = None
     camera_frame: str = "opencv_optical_frame"
+    distortion_model: str | None = None
 
     def to_dict(self) -> dict:
         data = asdict(self)
         if self.image_size is not None:
             data["image_size"] = list(self.image_size)
+        else:
+            data.pop("image_size", None)
+        if self.distortion_model is None:
+            data.pop("distortion_model", None)
         return data
 
     @classmethod
@@ -25,6 +30,7 @@ class CameraIntrinsics:
             dist_coeffs=list(data.get("dist_coeffs", [])),
             image_size=tuple(image_size) if image_size is not None else None,
             camera_frame=data.get("camera_frame", "opencv_optical_frame"),
+            distortion_model=data.get("distortion_model"),
         )
 
     def matrix_np(self) -> Any:
@@ -98,8 +104,8 @@ class UnimplementedCamera:
 class UnimplementedRobot:
     def connect(self) -> None:
         raise NotImplementedError(
-            "尚未实现 RobotInterface。请通过 --robot-driver module:Class 传入机械臂驱动，"
-            "或在 Python 中传入你自己的机械臂对象。"
+            "尚未实现 RobotInterface。请在 global_camera_calibration/robot.py 中填写 RobotController，"
+            "或通过高级参数 --robot-driver module:Class 传入外部机械臂类。"
         )
 
     def get_base_T_gripper(self) -> Any:

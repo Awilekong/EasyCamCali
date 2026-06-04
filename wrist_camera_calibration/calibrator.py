@@ -149,7 +149,7 @@ class WristCameraCalibrator:
             axis_length_m=board_profile.square_length_m * 1.2,
             color_order=color_order,
         )
-        sample_index = len(session.samples)
+        sample_index = _next_sample_index(session.samples)
         image_rel = f"samples/{sample_index:04d}.png"
         debug_rel = f"debug/{sample_index:04d}.png"
         import cv2
@@ -247,6 +247,12 @@ class WristCameraCalibrator:
 
 def _split_label(split: str) -> str:
     return "验证" if split == "validation" else "标定"
+
+
+def _next_sample_index(samples: list[WristCalibrationSample]) -> int:
+    if not samples:
+        return 0
+    return max(int(sample.index) for sample in samples) + 1
 
 
 def _detection_summary(detection) -> dict:
