@@ -11,6 +11,8 @@ dependencies = [
     "pyrealsense2>=2.54; platform_system == 'Linux'",
     "pyyaml>=6.0",
     "scipy>=1.11",
+    "xarm-python-sdk",
+    "xarm-teleop",
 ]
 
 [project.scripts]
@@ -27,3 +29,6 @@ packages = ["global_camera_calibration", "wrist_camera_calibration"]
 
 [tool.uv]
 package = true
+
+[tool.uv.sources]
+xarm-teleop = { path = "/home/haoce/xarm-sdk", editable = true }

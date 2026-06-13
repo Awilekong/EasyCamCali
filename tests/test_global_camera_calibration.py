@@ -33,6 +33,10 @@ class GlobalCameraCalibrationTests(unittest.TestCase):
         self.assertAlmostEqual(standard.board_height_m, 0.300)
         self.assertAlmostEqual(near.board_width_m, 0.140)
         self.assertAlmostEqual(near.board_height_m, 0.200)
+        self.assertEqual(standard.accept_reprojection_rmse_px, 0.6)
+        self.assertEqual(standard.warn_reprojection_rmse_px, 0.8)
+        self.assertEqual(near.accept_reprojection_rmse_px, 1.2)
+        self.assertEqual(near.warn_reprojection_rmse_px, 1.8)
 
     def test_cli_resolves_intrinsics_from_camera_driver(self):
         from global_camera_calibration.cli import _resolve_intrinsics, build_parser
@@ -169,6 +173,17 @@ class GlobalCameraCalibrationTests(unittest.TestCase):
             (overlay[:, :, 0] != overlay[:, :, 1]) | (overlay[:, :, 1] != overlay[:, :, 2])
         )
         self.assertGreater(color_pixels, 500)
+
+    def test_charuco_detector_uses_wider_adaptive_threshold_windows(self):
+        import cv2
+
+        from global_camera_calibration.charuco import _detector_parameters
+
+        params = _detector_parameters(cv2)
+
+        self.assertEqual(params.adaptiveThreshWinSizeMin, 3)
+        self.assertEqual(params.adaptiveThreshWinSizeMax, 53)
+        self.assertEqual(params.adaptiveThreshWinSizeStep, 4)
 
     def test_web_runtime_preview_and_capture_with_fake_hardware(self):
         from global_camera_calibration.charuco import generate_board_image
@@ -534,6 +549,69 @@ class GlobalCameraCalibrationTests(unittest.TestCase):
             deleted = runtime.delete_result()
             self.assertFalse(deleted["state"]["has_result"])
             self.assertFalse(deleted["state"]["has_pending_result"])
+
+    def test_web_solve_error_adds_operator_guidance(self):
+        from global_camera_calibration.interfaces import CameraIntrinsics
+        from global_camera_calibration.session import CalibrationSample
+        from global_camera_calibration.web import CalibrationWebRuntime
+
+        intrinsics = CameraIntrinsics(
+            camera_matrix=[[900.0, 0.0, 640.0], [0.0, 900.0, 360.0], [0.0, 0.0, 1.0]],
+            dist_coeffs=[0.0, 0.0, 0.0, 0.0, 0.0],
+            image_size=(1280, 720),
+        )
+
+        class FakeCamera:
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+        class FakeRobot:
+            def connect(self):
+                pass
+
+            def close(self):
+                pass
+
+        class FailingCalibrator:
+            def solve_unsaved(self, out_dir):
+                raise ValueError("transform 的最后一行必须是齐次坐标 [0, 0, 0, 1]")
+
+        with TemporaryDirectory() as tmp_dir:
+            runtime = CalibrationWebRuntime(
+                camera=FakeCamera(),
+                robot=FakeRobot(),
+                intrinsics=intrinsics,
+                profile="near",
+                out_dir=tmp_dir,
+            )
+            context = runtime.modes["global"]
+            context.calibrator = FailingCalibrator()
+            context.session.samples = [
+                CalibrationSample(
+                    index=i,
+                    image_path=f"samples/{i:04d}.png",
+                    base_T_gripper=np.eye(4).tolist(),
+                    camera_T_board=_transform([0.0, 0.0, 0.01 * i], [0.0, 0.0, 0.5]).tolist(),
+                    corner_count=40,
+                    reprojection_rmse_px=0.2,
+                    split="calibration",
+                )
+                for i in range(20)
+            ]
+
+            with self.assertRaises(ValueError) as caught:
+                runtime.solve()
+
+            message = str(caught.exception)
+            self.assertIn("transform 的最后一行必须是齐次坐标 [0, 0, 0, 1]", message)
+            self.assertIn("操作提示", message)
+            self.assertIn("最大位置变化约 0.0 mm", message)
+            self.assertIn("分布在不同机械臂位姿", message)
+            self.assertIn("建议 20-30 个分散姿态", message)
+            self.assertLessEqual(message.count("- "), 3)
 
     def test_unified_runtime_supports_wrist_mode_and_click_to_point(self):
         from global_camera_calibration.charuco import generate_board_image

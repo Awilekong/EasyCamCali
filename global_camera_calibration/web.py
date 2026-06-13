@@ -21,6 +21,10 @@ from .interfaces import CameraInterface, CameraIntrinsics, RobotInterface
 from .io_utils import read_data
 from .profiles import get_board_profile, list_board_profiles
 from .session import CalibrationResult
+from .solve_guidance import format_solve_error_with_guidance
+
+
+_PREVIEW_JPEG_QUALITY = 78
 
 
 @dataclass
@@ -245,7 +249,11 @@ class CalibrationWebRuntime:
                 color_order=context.color_order,
             )
             context.latest_detection = detection
-        ok, encoded = cv2.imencode(".jpg", overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            overlay,
+            [int(cv2.IMWRITE_JPEG_QUALITY), _PREVIEW_JPEG_QUALITY],
+        )
         if not ok:
             raise RuntimeError("预览图编码失败。")
         return encoded.tobytes()
@@ -324,7 +332,10 @@ class CalibrationWebRuntime:
     def solve(self) -> dict:
         context = self._active_context()
         context.session.save(context.out_dir / "session.yaml")
-        result, report = context.calibrator.solve_unsaved(context.out_dir)
+        try:
+            result, report = context.calibrator.solve_unsaved(context.out_dir)
+        except Exception as exc:
+            raise ValueError(format_solve_error_with_guidance(exc, context.session.samples)) from exc
         report["assessment"] = _quality_assessment(report.get("solver", {}), kind="solve")
         context.pending_result = result
         context.pending_report = report
@@ -857,7 +868,7 @@ def _mode_ui(mode: str) -> dict:
             ],
             "sample_mix": "正对、左右倾斜、上下倾斜都要有；同时混合不同距离和画面位置。",
             "solve_title": "求解腕部外参",
-            "solve_text": "标定样本至少 20 个后可以求解。求解只生成一版待保存结果；确认后点击“保存外参”才会写入当前腕部相机序列号目录。",
+            "solve_text": "至少保存 20 个不同位置、不同末端朝向的标定样本后可以求解；同一姿态连续保存多张不能替代。求解只生成一版待保存结果；确认后点击“保存外参”才会写入当前腕部相机序列号目录。",
             "solve_button": "求解腕部外参",
             "result_name": "gripper_T_camera",
             "matrix_help": [
@@ -892,7 +903,7 @@ def _mode_ui(mode: str) -> dict:
         ],
         "sample_mix": "约 1/3 正对相机，1/3 左右倾斜，1/3 上下倾斜；同时混合不同距离和画面位置。",
         "solve_title": "求解外参",
-        "solve_text": "标定样本至少 20 个后可以求解。求解只生成一版待保存结果；确认后点击“保存外参”才会写入当前全局相机序列号目录。",
+        "solve_text": "至少保存 20 个不同位置、不同末端朝向的标定样本后可以求解；同一姿态连续保存多张不能替代。求解只生成一版待保存结果；确认后点击“保存外参”才会写入当前全局相机序列号目录。",
         "solve_button": "求解外参",
         "result_name": "base_T_camera",
         "matrix_help": [
@@ -1031,7 +1042,7 @@ INDEX_HTML = """<!doctype html>
       <div class="page-grid narrow">
         <div class="work-card">
           <h2 id="solveTitle">求解外参</h2>
-          <p id="solveText">标定样本至少 20 个后可以求解。求解只生成一版待保存结果；确认后点击“保存外参”才会写入 result.yaml。</p>
+          <p id="solveText">至少保存 20 个不同位置、不同末端朝向的标定样本后可以求解；同一姿态连续保存多张不能替代。求解只生成一版待保存结果；确认后点击“保存外参”才会写入 result.yaml。</p>
           <div class="button-stack">
             <button id="solve">求解外参</button>
             <button id="saveResult" class="secondary">保存外参</button>
@@ -1595,6 +1606,7 @@ button:disabled {
   color: var(--muted);
   font-size: 14px;
   line-height: 1.45;
+  white-space: pre-line;
 }
 
 .result-box {
@@ -1812,6 +1824,13 @@ const els = {
 let currentStep = "prepare";
 let latestState = null;
 let lastClick = null;
+const PREVIEW_REFRESH_MS = 50;
+const PREVIEW_TIMEOUT_MS = 5000;
+const STATE_REFRESH_MIN_MS = 250;
+let previewTimer = null;
+let previewInFlight = false;
+let lastStateRefreshAt = 0;
+let stateRefreshTimer = null;
 
 function fmt(value, digits = 3) {
   if (value === null || value === undefined) return "无";
@@ -1849,7 +1868,7 @@ function setActiveStep(step) {
   currentStep = step;
   els.tabs.forEach((tab) => tab.classList.toggle("active", tab.dataset.step === step));
   els.panels.forEach((panel) => panel.classList.toggle("active", panel.id === `step-${step}`));
-  refreshActivePreview();
+  schedulePreviewRefresh(0);
   if (latestState) renderState(latestState);
 }
 
@@ -1858,9 +1877,44 @@ function activePreviewImages() {
 }
 
 function refreshActivePreview() {
-  activePreviewImages().forEach((image) => {
+  if (previewInFlight) return;
+  const activeImages = activePreviewImages();
+  if (activeImages.length === 0) {
+    schedulePreviewRefresh();
+    return;
+  }
+  previewInFlight = true;
+  let remaining = activeImages.length;
+  function finishOne() {
+    remaining -= 1;
+    if (remaining <= 0) {
+      previewInFlight = false;
+      schedulePreviewRefresh();
+    }
+  }
+  activeImages.forEach((image) => {
+    let done = false;
+    const timeoutId = setTimeout(handleDone, PREVIEW_TIMEOUT_MS);
+    function handleDone() {
+      if (done) return;
+      done = true;
+      clearTimeout(timeoutId);
+      image.removeEventListener("load", handleDone);
+      image.removeEventListener("error", handleDone);
+      finishOne();
+    }
+    image.addEventListener("load", handleDone);
+    image.addEventListener("error", handleDone);
     image.src = "/api/preview.jpg?t=" + Date.now();
   });
+}
+
+function schedulePreviewRefresh(delay = PREVIEW_REFRESH_MS) {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    previewTimer = null;
+    refreshActivePreview();
+  }, delay);
 }
 
 function applyDetection(element, infoElement, detection) {
@@ -2076,6 +2130,22 @@ async function refreshState() {
   } catch (error) {
     setMessage(error.message);
   }
+}
+
+function refreshStateAfterPreview() {
+  const now = Date.now();
+  const elapsed = now - lastStateRefreshAt;
+  if (elapsed >= STATE_REFRESH_MIN_MS) {
+    lastStateRefreshAt = now;
+    refreshState();
+    return;
+  }
+  if (stateRefreshTimer) return;
+  stateRefreshTimer = setTimeout(() => {
+    stateRefreshTimer = null;
+    lastStateRefreshAt = Date.now();
+    refreshState();
+  }, STATE_REFRESH_MIN_MS - elapsed);
 }
 
 async function capture(split) {
@@ -2308,9 +2378,8 @@ els.deleteResult.addEventListener("click", deleteResult);
 els.verify.addEventListener("click", verify);
 els.clickPreview.addEventListener("click", clickToPoint);
 els.moveHover.addEventListener("click", moveHover);
-els.previews.forEach((image) => image.addEventListener("load", refreshState));
+els.previews.forEach((image) => image.addEventListener("load", refreshStateAfterPreview));
 
-setInterval(refreshActivePreview, 700);
 setActiveStep("prepare");
 refreshState();
 """

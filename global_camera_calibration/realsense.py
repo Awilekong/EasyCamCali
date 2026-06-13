@@ -58,7 +58,7 @@ class RealSenseCamera:
         self._align = rs.align(rs.stream.color) if self.align_depth_to_color else None
         self._depth_scale_m = self._read_depth_scale()
         for _ in range(max(self.warmup_frames, 0)):
-            self._wait_frames()
+            self._wait_frames(align=False)
 
     def get_intrinsics(self) -> CameraIntrinsics:
         self.open()
@@ -82,14 +82,14 @@ class RealSenseCamera:
         )
 
     def capture_color(self) -> np.ndarray:
-        frames = self._wait_frames()
+        frames = self._wait_frames(align=False)
         color_frame = frames.get_color_frame()
         if not color_frame:
             raise RuntimeError("RealSense 没有返回彩色帧。")
         return np.asanyarray(color_frame.get_data()).copy()
 
     def capture_depth(self) -> np.ndarray:
-        frames = self._wait_frames()
+        frames = self._wait_frames(align=True)
         depth_frame = frames.get_depth_frame()
         if not depth_frame:
             raise RuntimeError("RealSense 没有返回深度帧。")
@@ -116,11 +116,11 @@ class RealSenseCamera:
         self._rs = rs
         return rs
 
-    def _wait_frames(self) -> Any:
+    def _wait_frames(self, *, align: bool) -> Any:
         self.open()
         assert self._pipeline is not None
         frames = self._pipeline.wait_for_frames(self.timeout_ms)
-        if self._align is not None:
+        if align and self._align is not None:
             frames = self._align.process(frames)
         return frames
 

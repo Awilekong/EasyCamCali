@@ -10,9 +10,13 @@ from urllib.parse import urlparse
 
 from global_camera_calibration.interfaces import CameraInterface, CameraIntrinsics, RobotInterface
 from global_camera_calibration.io_utils import read_data
+from global_camera_calibration.solve_guidance import format_solve_error_with_guidance
 
 from .calibrator import WristCameraCalibrator
 from .session import WristCalibrationResult
+
+
+_PREVIEW_JPEG_QUALITY = 78
 
 
 class WristCalibrationWebRuntime:
@@ -87,7 +91,11 @@ class WristCalibrationWebRuntime:
                 color_order=self.color_order,
             )
             self.latest_detection = detection
-        ok, encoded = cv2.imencode(".jpg", overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            overlay,
+            [int(cv2.IMWRITE_JPEG_QUALITY), _PREVIEW_JPEG_QUALITY],
+        )
         if not ok:
             raise RuntimeError("预览图编码失败。")
         return encoded.tobytes()
@@ -111,7 +119,10 @@ class WristCalibrationWebRuntime:
         }
 
     def solve(self) -> dict:
-        result = self.calibrator.solve(self.out_dir, self.result_path, self.report_path)
+        try:
+            result = self.calibrator.solve(self.out_dir, self.result_path, self.report_path)
+        except Exception as exc:
+            raise ValueError(format_solve_error_with_guidance(exc, self.session.samples)) from exc
         return {"message": "腕部相机外参求解完成。", "result": result.to_dict(), "state": self.state()}
 
     def verify(self) -> dict:
@@ -278,7 +289,7 @@ INDEX_HTML = """<!doctype html>
           <button id="verify" class="secondary">验证结果</button>
         </div>
 
-        <div class="message-box" id="message">请保持标定板固定不动，移动腕部相机到不同姿态。</div>
+        <div class="message-box" id="message">请保持标定板固定不动；每保存一次后移动到新的位置和朝向，不要在同一姿态连续保存。</div>
 
         <div class="result-box">
           <h2>gripper_T_camera</h2>
@@ -488,6 +499,7 @@ button:disabled {
   color: var(--muted);
   font-size: 14px;
   line-height: 1.45;
+  white-space: pre-line;
 }
 
 .result-box {
@@ -543,6 +555,14 @@ const els = {
   errorLine: document.getElementById("errorLine"),
   buttons: Array.from(document.querySelectorAll("button")),
 };
+
+const PREVIEW_REFRESH_MS = 50;
+const PREVIEW_TIMEOUT_MS = 5000;
+const STATE_REFRESH_MIN_MS = 250;
+let previewTimer = null;
+let previewInFlight = false;
+let lastStateRefreshAt = 0;
+let stateRefreshTimer = null;
 
 function setBusy(busy) {
   els.buttons.forEach((button) => { button.disabled = busy; });
@@ -603,6 +623,22 @@ async function refreshState() {
   }
 }
 
+function refreshStateAfterPreview() {
+  const now = Date.now();
+  const elapsed = now - lastStateRefreshAt;
+  if (elapsed >= STATE_REFRESH_MIN_MS) {
+    lastStateRefreshAt = now;
+    refreshState();
+    return;
+  }
+  if (stateRefreshTimer) return;
+  stateRefreshTimer = setTimeout(() => {
+    stateRefreshTimer = null;
+    lastStateRefreshAt = Date.now();
+    refreshState();
+  }, STATE_REFRESH_MIN_MS - elapsed);
+}
+
 async function capture(split) {
   setBusy(true);
   try {
@@ -654,10 +690,34 @@ document.getElementById("saveValidation").addEventListener("click", () => captur
 document.getElementById("solve").addEventListener("click", solve);
 document.getElementById("verify").addEventListener("click", verify);
 
-setInterval(() => {
+function refreshPreview() {
+  if (previewInFlight) return;
+  previewInFlight = true;
+  let done = false;
+  const timeoutId = setTimeout(handleDone, PREVIEW_TIMEOUT_MS);
+  function handleDone() {
+    if (done) return;
+    done = true;
+    clearTimeout(timeoutId);
+    els.preview.removeEventListener("load", handleDone);
+    els.preview.removeEventListener("error", handleDone);
+    previewInFlight = false;
+    schedulePreviewRefresh();
+  }
+  els.preview.addEventListener("load", handleDone);
+  els.preview.addEventListener("error", handleDone);
   els.preview.src = "/api/preview.jpg?t=" + Date.now();
-}, 700);
+}
 
-els.preview.addEventListener("load", refreshState);
+function schedulePreviewRefresh(delay = PREVIEW_REFRESH_MS) {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    previewTimer = null;
+    refreshPreview();
+  }, delay);
+}
+
+els.preview.addEventListener("load", refreshStateAfterPreview);
+schedulePreviewRefresh(0);
 refreshState();
 """

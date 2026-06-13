@@ -40,13 +40,31 @@ def _cv2():
     return cv2
 
 
-def _dictionary(cv2, profile: BoardProfile):
-    dictionary_id = getattr(cv2.aruco, profile.dictionary_name)
+@lru_cache(maxsize=16)
+def _dictionary_by_name(dictionary_name: str):
+    cv2 = _cv2()
+    dictionary_id = getattr(cv2.aruco, dictionary_name)
     if hasattr(cv2.aruco, "getPredefinedDictionary"):
         return cv2.aruco.getPredefinedDictionary(dictionary_id)
     return cv2.aruco.Dictionary_get(dictionary_id)
 
 
+def _dictionary(cv2, profile: BoardProfile):
+    return _dictionary_by_name(profile.dictionary_name)
+
+
+def _detector_parameters(cv2):
+    if hasattr(cv2.aruco, "DetectorParameters"):
+        params = cv2.aruco.DetectorParameters()
+    else:
+        params = cv2.aruco.DetectorParameters_create()
+    params.adaptiveThreshWinSizeMin = 3
+    params.adaptiveThreshWinSizeMax = 53
+    params.adaptiveThreshWinSizeStep = 4
+    return params
+
+
+@lru_cache(maxsize=8)
 def create_board(profile: BoardProfile):
     cv2 = _cv2()
     dictionary = _dictionary(cv2, profile)
@@ -116,17 +134,31 @@ def _detect_board(gray: np.ndarray, profile: BoardProfile, intrinsics: CameraInt
     camera_matrix = intrinsics.matrix_np()
     dist_coeffs = intrinsics.dist_np()
     if hasattr(cv2.aruco, "CharucoDetector"):
+        charuco_params = None
+        detector_params = _detector_parameters(cv2)
         try:
             charuco_params = cv2.aruco.CharucoParameters()
             charuco_params.cameraMatrix = camera_matrix
             charuco_params.distCoeffs = dist_coeffs
-            detector = cv2.aruco.CharucoDetector(board, charuco_params)
+            if hasattr(cv2.aruco, "RefineParameters"):
+                detector = cv2.aruco.CharucoDetector(
+                    board,
+                    charuco_params,
+                    detector_params,
+                    cv2.aruco.RefineParameters(),
+                )
+            else:
+                detector = cv2.aruco.CharucoDetector(board, charuco_params, detector_params)
         except Exception:
             detector = cv2.aruco.CharucoDetector(board)
+            if charuco_params is not None and hasattr(detector, "setCharucoParameters"):
+                detector.setCharucoParameters(charuco_params)
+            if hasattr(detector, "setDetectorParameters"):
+                detector.setDetectorParameters(detector_params)
         charuco_corners, charuco_ids, marker_corners, marker_ids = detector.detectBoard(gray)
         return board, charuco_corners, charuco_ids, marker_corners, marker_ids
 
-    params = cv2.aruco.DetectorParameters_create()
+    params = _detector_parameters(cv2)
     marker_corners, marker_ids, _ = cv2.aruco.detectMarkers(gray, dictionary, parameters=params)
     if marker_ids is None or len(marker_ids) == 0:
         return board, None, None, marker_corners, marker_ids

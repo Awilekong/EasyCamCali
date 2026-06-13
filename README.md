@@ -53,9 +53,23 @@ RealSense driver 的约定：
 - `get_intrinsics()` 直接从 RealSense 当前彩色流读取内参，所以 RealSense 场景下通常不需要手写 `--global-intrinsics` 或 `--wrist-intrinsics`。
 - 外参可跨分辨率复用；内参必须使用当前 RGB/RGBD profile。推荐用高分辨率完成标定，用任务实际分辨率读取内参并生成点云。
 
+### 已内置 xArm7 机械臂接口
+
+项目默认使用 [global_camera_calibration/robot.py](global_camera_calibration/robot.py) 里的 `RobotController`，已按 xArm7 填好，不需要传 `--robot-driver`。它会优先导入当前 Python 环境中的 `xarm_teleop`，若未安装则自动尝试 `/home/haoce/xarm-sdk`。
+
+默认配置来自 `/home/haoce/xarm-sdk/xarm_teleop/config/tele_record.yaml`，也可以用环境变量覆盖：
+
+- `EASYCAMCALI_XARM_CONFIG`：xArm teleop YAML 配置文件。
+- `EASYCAMCALI_XARM_IP` 或 `XARM_IP`：机械臂控制器 IP。
+- `EASYCAMCALI_XARM_ENABLE_ON_CONNECT`：连接后是否自动使能并切到普通位置模式，默认 `true`。
+- `EASYCAMCALI_XARM_MOVE_WAIT`：点击到点移动是否阻塞等待完成，默认 `true`。
+- `EASYCAMCALI_XARM_HOVER_RPY`：点击到点移动使用的固定姿态，格式 `roll,pitch,yaw`；不设置时保持当前末端姿态。单位跟 `xarm_teleop` 配置里的 `robot.is_radian` 一致。
+
+xArm SDK 的位姿 `[x, y, z, roll, pitch, yaw]` 会被转换成米制 `4 x 4` 的 `base_T_gripper`。其中 x/y/z 从毫米换算为米，roll/pitch/yaw 按 `xyz` 欧拉角转换；`robot.is_radian=false` 时角度单位为 degree。
+
 ### 机械臂接口格式
 
-部署到真机时，直接编辑 [robot.py](/Users/zhangpengwei/Documents/日常/global_camera_calibration/robot.py:10) 里的 `RobotController`。默认 CLI 会实例化这个类，不需要传机械臂 driver。
+如果以后要换其他机械臂，可以继续按下面的接口约定修改 `RobotController`，或通过高级参数 `--robot-driver module:Class` 传入外部机械臂类。
 
 必须填写的方法：
 

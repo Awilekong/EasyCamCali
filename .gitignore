@@ -14,6 +14,7 @@ __pycache__/
 .ruff_cache/
 *.log
 *.zip
+calib_session/
 build/
 dist/
 *.egg-info/

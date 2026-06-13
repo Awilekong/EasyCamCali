@@ -45,6 +45,8 @@ _PROFILES = {
         squares_y=10,
         square_length_m=0.020,
         marker_length_m=0.014,
+        accept_reprojection_rmse_px=1.2,
+        warn_reprojection_rmse_px=1.8,
     ),
 }
 
