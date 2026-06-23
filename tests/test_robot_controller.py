@@ -62,6 +62,29 @@ class RobotControllerTests(unittest.TestCase):
         np.testing.assert_allclose(target_pose, [100.0, 200.0, 300.0, 10.0, 20.0, 30.0], atol=1e-9)
         self.assertFalse(wait)
 
+    def test_move_to_base_xyz_allows_recoverable_stopped_state(self):
+        move_calls = []
+        fake = SimpleNamespace(
+            config=SimpleNamespace(robot=SimpleNamespace(is_radian=False)),
+            get_state=lambda: SimpleNamespace(
+                connected=True,
+                mode=0,
+                state=4,
+                error_code=0,
+                warn_code=0,
+                position=np.asarray([500.0, 0.0, 200.0, 10.0, 20.0, 30.0], dtype=float),
+                angles=np.zeros(7),
+            ),
+            move_pose=lambda pose, wait=True: move_calls.append((np.asarray(pose, dtype=float), wait)),
+        )
+        robot = RobotController(move_wait=False)
+        robot._controller = fake
+        robot._connected = True
+
+        robot.move_to_base_xyz([0.1, 0.2, 0.3])
+
+        self.assertEqual(len(move_calls), 1)
+
     def test_is_ready_accepts_xarm_sleeping_state(self):
         fake = SimpleNamespace(
             get_state=lambda: SimpleNamespace(

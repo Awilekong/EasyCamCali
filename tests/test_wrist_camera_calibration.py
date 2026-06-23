@@ -113,7 +113,7 @@ class WristCameraCalibrationTests(unittest.TestCase):
                 return np.eye(4)
 
             def is_ready(self):
-                return True
+                raise AssertionError("capture should read pose directly")
 
             def close(self):
                 pass

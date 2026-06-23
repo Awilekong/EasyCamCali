@@ -228,7 +228,7 @@ class GlobalCameraCalibrationTests(unittest.TestCase):
                 return make_transform(np.eye(3), [0.0, 0.0, 0.0])
 
             def is_ready(self):
-                return True
+                raise AssertionError("capture should read pose directly")
 
             def move_to_base_xyz(self, xyz):
                 self.moved_xyz = xyz
@@ -377,7 +377,7 @@ class GlobalCameraCalibrationTests(unittest.TestCase):
                 return np.eye(4)
 
             def is_ready(self):
-                return True
+                raise AssertionError("capture should read pose directly")
 
             def move_to_base_xyz(self, xyz):
                 self.moved_xyz = xyz
@@ -454,7 +454,7 @@ class GlobalCameraCalibrationTests(unittest.TestCase):
                 return np.eye(4)
 
             def is_ready(self):
-                return True
+                raise AssertionError("move_hover should delegate to move_to_base_xyz")
 
             def move_to_base_xyz(self, xyz):
                 self.moved_xyz = xyz

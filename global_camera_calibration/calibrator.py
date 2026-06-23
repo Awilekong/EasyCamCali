@@ -137,8 +137,10 @@ class GlobalCameraCalibrator:
             return CaptureOneResult(False, "样本类型无效，只能是 calibration 或 validation。", summary)
         if not detection.accepted:
             return CaptureOneResult(False, "当前画面未达到保存标准：" + "；".join(detection.warnings), summary)
-        if not robot.is_ready():
-            return CaptureOneResult(False, "机械臂未就绪，未保存样本。", summary)
+        try:
+            base_T_gripper = as_transform(robot.get_base_T_gripper()).tolist()
+        except Exception as exc:
+            return CaptureOneResult(False, f"无法读取机械臂当前位姿，未保存样本：{exc}", summary)
         assert detection.camera_T_board is not None
 
         overlay = draw_detection(
@@ -159,7 +161,7 @@ class GlobalCameraCalibrator:
             index=sample_index,
             image_path=image_rel,
             debug_image_path=debug_rel,
-            base_T_gripper=as_transform(robot.get_base_T_gripper()).tolist(),
+            base_T_gripper=base_T_gripper,
             camera_T_board=detection.camera_T_board.tolist(),
             corner_count=detection.corner_count,
             reprojection_rmse_px=float(detection.reprojection_rmse_px or 0.0),

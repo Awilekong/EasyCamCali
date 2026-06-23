@@ -3,7 +3,9 @@ revision = 3
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.11'",
-    "python_full_version < '3.11'",
+    "python_full_version < '3.11' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.11' and platform_machine != 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.11' and sys_platform != 'linux'",
 ]
 
 [[package]]
@@ -15,7 +17,8 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "opencv-contrib-python-headless" },
     { name = "pillow" },
-    { name = "pyrealsense2", marker = "sys_platform == 'linux'" },
+    { name = "pyrealsense2", version = "2.58.1.10581", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.11' and sys_platform == 'linux') or (platform_machine != 'x86_64' and sys_platform == 'linux')" },
+    { name = "pyrealsense2", version = "2.58.1.10581.post1", source = { path = "/home/haoce/.local/share/realsense-patched-wheels/pyrealsense2-2.58.1.10581.post1-cp310-cp310-linux_x86_64.whl" }, marker = "python_full_version < '3.11' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "pyyaml" },
     { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -28,7 +31,8 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-contrib-python-headless", specifier = ">=4.8" },
     { name = "pillow", specifier = ">=10.0" },
-    { name = "pyrealsense2", marker = "sys_platform == 'linux'", specifier = ">=2.54" },
+    { name = "pyrealsense2", marker = "(python_full_version != '3.10.*' and sys_platform == 'linux') or (platform_machine != 'x86_64' and sys_platform == 'linux')", specifier = ">=2.54" },
+    { name = "pyrealsense2", marker = "python_full_version == '3.10.*' and platform_machine == 'x86_64' and sys_platform == 'linux'", path = "/home/haoce/.local/share/realsense-patched-wheels/pyrealsense2-2.58.1.10581.post1-cp310-cp310-linux_x86_64.whl" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "scipy", specifier = ">=1.11" },
     { name = "xarm-python-sdk" },
@@ -99,7 +103,9 @@ name = "numpy"
 version = "2.2.6"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.11'",
+    "python_full_version < '3.11' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.11' and platform_machine != 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.11' and sys_platform != 'linux'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/21/7d2a95e4bba9dc13d043ee156a356c0a8f0c6309dff6b21b4d71a073b8a8/numpy-2.2.6.tar.gz", hash = "sha256:e29554e2bef54a90aa5cc07da6ce955accb83f21ab5de01a62c8478897b264fd", size = 20276440, upload-time = "2025-05-17T22:38:04.611Z" }
 wheels = [
@@ -381,6 +387,10 @@ wheels = [
 name = "pyrealsense2"
 version = "2.58.1.10581"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.11'",
+    "python_full_version < '3.11' and platform_machine != 'x86_64' and sys_platform == 'linux'",
+]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/77/0b/e17fe95422c1cf07c1e076f6bc562365b6af2344728d0add76fdece7bdca/pyrealsense2-2.58.1.10581-cp310-cp310-manylinux1_x86_64.whl", hash = "sha256:11786a9b6cebbba3567839a77bceb0a18241ae5c205b2b0693f39acf8f6e55d7", size = 12393245, upload-time = "2026-05-24T13:37:19.597Z" },
     { url = "https://files.pythonhosted.org/packages/cc/da/b20097b2d06620fa73bed7eddf7d3ea2d6ce65d3d072cb20bac2e2f19021/pyrealsense2-2.58.1.10581-cp310-cp310-manylinux2014_aarch64.whl", hash = "sha256:f8dcad566b8776307b281a0f0d6caa852a5f5c2174bfe271473c8ce5fe093443", size = 5685895, upload-time = "2026-05-24T13:37:22.765Z" },
@@ -389,6 +399,17 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/a1/a9060a8c4c7eedc0cea171546bd650848956cd00d18068f4366d454c7b77/pyrealsense2-2.58.1.10581-cp312-cp312-manylinux2014_aarch64.whl", hash = "sha256:1226bb06e6965cb9edb2c3d477be2ddadfcb6f60be2f2ec8649c23b19800752b", size = 5829588, upload-time = "2026-05-24T13:37:38.173Z" },
     { url = "https://files.pythonhosted.org/packages/20/e8/dd0a3ea566e584da1798daba9cd4f70ab73f8723fd4ce18f74a6f71c1360/pyrealsense2-2.58.1.10581-cp313-cp313-manylinux1_x86_64.whl", hash = "sha256:9b2450b18495e571ef7b368393c324eb475b071a60e22bba32ea35c34cb1cce0", size = 12391985, upload-time = "2026-05-24T13:37:42.832Z" },
     { url = "https://files.pythonhosted.org/packages/1d/76/22d59fecea7390c6422648e6e65dd2981637a46418123dadfb1a2057b86b/pyrealsense2-2.58.1.10581-cp314-cp314-manylinux1_x86_64.whl", hash = "sha256:ea2453dba5ea03d65deb46bacbbb98aa8d10908d9b831a8b21f84ee0978b1c98", size = 12849819, upload-time = "2026-05-24T13:37:47.555Z" },
+]
+
+[[package]]
+name = "pyrealsense2"
+version = "2.58.1.10581.post1"
+source = { path = "/home/haoce/.local/share/realsense-patched-wheels/pyrealsense2-2.58.1.10581.post1-cp310-cp310-linux_x86_64.whl" }
+resolution-markers = [
+    "python_full_version < '3.11' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
+wheels = [
+    { filename = "pyrealsense2-2.58.1.10581.post1-cp310-cp310-linux_x86_64.whl", hash = "sha256:b84febc1034d720b8c6d2cf42047e5a67d6749269f5730879a96246f63510f30" },
 ]
 
 [[package]]
@@ -460,7 +481,9 @@ name = "scipy"
 version = "1.15.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version < '3.11'",
+    "python_full_version < '3.11' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.11' and platform_machine != 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.11' and sys_platform != 'linux'",
 ]
 dependencies = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },

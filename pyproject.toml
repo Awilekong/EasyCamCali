@@ -31,4 +31,5 @@ packages = ["global_camera_calibration", "wrist_camera_calibration"]
 package = true
 
 [tool.uv.sources]
+pyrealsense2 = { path = "/home/haoce/.local/share/realsense-patched-wheels/pyrealsense2-2.58.1.10581.post1-cp310-cp310-linux_x86_64.whl", marker = "platform_system == 'Linux' and python_version == '3.10' and platform_machine == 'x86_64'" }
 xarm-teleop = { path = "/home/haoce/xarm-sdk", editable = true }

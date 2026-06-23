@@ -208,12 +208,12 @@ class RobotController:
             raise ValueError("目标 xyz 不能包含 NaN 或无穷大。")
 
         state = controller.get_state()
-        if not _is_usable_xarm_state(state):
-            raise RuntimeError(
-                "xArm7 当前状态不允许发送移动命令："
-                f"mode={state.mode}, state={state.state}, "
-                f"error_code={state.error_code}, warn_code={state.warn_code}。"
-            )
+        if not bool(state.connected):
+            raise RuntimeError("xArm7 SDK 报告当前未连接，不能发送移动命令。")
+        if state.error_code not in (0, None):
+            raise RuntimeError(f"xArm7 当前有错误码 error_code={state.error_code}，不能发送移动命令。")
+        if state.warn_code not in (0, None):
+            raise RuntimeError(f"xArm7 当前有警告码 warn_code={state.warn_code}，不能发送移动命令。")
         current_pose = np.asarray(state.position, dtype=float)
         if current_pose.shape != (6,):
             raise RuntimeError(f"xArm7 当前位姿不是长度为 6 的向量，当前形状为 {current_pose.shape}。")

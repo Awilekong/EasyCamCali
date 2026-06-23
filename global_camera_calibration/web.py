@@ -448,8 +448,6 @@ class CalibrationWebRuntime:
         hover_xyz = payload.get("hover_xyz_m")
         if hover_xyz is None:
             raise ValueError("缺少 hover_xyz_m。")
-        if not self.robot.is_ready():
-            raise ValueError("机械臂未就绪，不能移动。")
         self.robot.move_to_base_xyz(hover_xyz)
         return {"message": "已发送悬停移动命令。请人工确认末端是否对准点击点。"}
 

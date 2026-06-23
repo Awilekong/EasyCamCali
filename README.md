@@ -99,7 +99,7 @@ xArm SDK 的位姿 `[x, y, z, roll, pitch, yaw]` 会被转换成米制 `4 x 4` �
   `gripper` 坐标系必须和你机器人控制器返回的末端坐标系一致。若控制器使用 TCP offset，本程序求到的外参也会绑定到这个 TCP；若你想以法兰为末端坐标系，需要在机器人侧返回法兰位姿。
 
 - `is_ready() -> bool`  
-  机械臂可安全读取位姿并执行移动时返回 `True`。如果返回 `False`，网页不会保存样本，也不会发送点击到点移动命令。
+  机械臂当前处于普通可移动状态时返回 `True`，主要作为状态提示。保存样本会直接调用 `get_base_T_gripper()` 读取当前位姿；到点移动会直接调用 `move_to_base_xyz()`，由驱动内部检查连接、error/warn 并在可恢复状态下切回位置模式。
 
 - `move_to_base_xyz(xyz) -> None`  
   只用于点击到点验证。`xyz` 是长度为 3 的列表或数组，表示机器人 base 坐标系下的目标位置，单位是米。程序只传位置，不传姿态；你可以在 driver 内部使用固定安全姿态、当前姿态或自己的安全策略。
@@ -179,7 +179,7 @@ class RobotController:
 
 ```bash
 uv run easycamcali web \
-  --global-camera-id 你的全局相机序列号
+  --global-camera-id 242222070248
 ```
 
 只标定腕部相机：
